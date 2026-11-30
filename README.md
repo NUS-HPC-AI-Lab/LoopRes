@@ -94,13 +94,12 @@ torchrun --nproc_per_node 4 -m scripts.train --config configs/loopres.yaml
 
 `configs/loopres.yaml` trains LoopRes on the `data/Qwen3-235B-A22B-16k` dataset
 built above; `configs/sft.yaml` is the baseline, the pretrained model at one
-step. To match the paper, keep the global batch at 16 packed samples per step,
-as the configs set for 4 GPUs. To train on the Qwen3-8B replies, download and
-prepare that subset the same way and point the config's `data:` paths at its
-dataset. `--resume` continues from
-the latest complete checkpoint. A checkpoint directory is a transformers
-checkpoint: config.json, bfloat16 weights and the tokenizer; the run config is
-copied to the output directory as `config.yaml`.
+step. The configs match the paper's setup: 4 GPUs, a global batch of 16 packed
+samples. To train on the Qwen3-8B replies, download and prepare that subset
+the same way and point the config's `data:` paths at its dataset. `--resume`
+continues from the latest complete checkpoint. A checkpoint directory is a
+transformers checkpoint: config.json, bfloat16 weights and the tokenizer; the
+run config is copied to the output directory as `config.yaml`.
 
 <a id="inference"></a>
 
@@ -195,6 +194,9 @@ We thank the following projects for their open-source code:
 
 ## 📄 License
 
-MIT (`LICENSE`). `minisgl/` is vendored from
-[sgl-project/mini-sglang](https://github.com/sgl-project/mini-sglang) at
-`9a91cfa`, MIT, with the modifications `minisgl/README.md` lists.
+This project is released under the [MIT License](LICENSE).
+
+The `minisgl/` directory is vendored from
+[sgl-project/mini-sglang](https://github.com/sgl-project/mini-sglang)
+(commit `9a91cfa`), also under the MIT License; see
+[`minisgl/README.md`](minisgl/README.md) for the modifications.
