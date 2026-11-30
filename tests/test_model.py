@@ -4,6 +4,7 @@ from unittest import mock
 
 import torch
 from transformers import AutoModelForCausalLM, DynamicCache, Qwen3ForCausalLM
+from transformers.masking_utils import create_causal_mask
 
 from loopres import model as modeling
 from loopres.model import LoopResForCausalLM, build
@@ -17,7 +18,7 @@ def loopres_model(**variant) -> LoopResForCausalLM:
     model = tiny_loopres(**variant)
     with torch.no_grad():
         for name, parameter in model.named_parameters():
-            if "res_" in name:
+            if "loop_key" in name or "content_" in name:
                 parameter.add_(torch.randn_like(parameter) * 0.5)
     return model
 
@@ -61,18 +62,22 @@ class LoopResModelTest(unittest.TestCase):
                 attention = {
                     "position_ids": positions[None],
                     "position_embeddings": base.rotary_emb(embeds, positions[None]),
-                    "attention_mask": base._update_causal_mask(None, embeds, positions, None, False),
+                    "attention_mask": create_causal_mask(
+                        config=base.config, input_embeds=embeds, attention_mask=None,
+                        cache_position=positions, past_key_values=None,
+                    ),
                 }
 
                 def stock(layer, hidden):
                     hidden = hidden + layer.self_attn(hidden_states=layer.input_layernorm(hidden), **attention)[0]
                     return hidden + layer.mlp(layer.post_attention_layernorm(hidden))
 
-                def combine(sources, query, norm, keys, value):
-                    """Each source weighed by `query` against its static key plus `value` against its RMS norm."""
+                def combine(sources, loop_key, norm, keys, content_key):
+                    """Each source weighed by `loop_key` against its static key plus `content_key` against its RMS
+                    norm."""
                     logits = []
                     for source, key in zip(sources, keys, strict=True):
-                        logit = key @ query + norm(source) @ value
+                        logit = key @ loop_key + norm(source) @ content_key
                         logits.append(logit.expand(source.shape[:-1]))
                     weights = torch.stack(logits).softmax(0).unsqueeze(-1)
                     return sum(weight * source for weight, source in zip(weights, sources))
@@ -81,14 +86,14 @@ class LoopResModelTest(unittest.TestCase):
                     """One core sub-layer pair: `partial` is the block's update sum so far, `total` its static key."""
                     summed = [total] if partial else []
                     attn = combine(
-                        [*sources, *partial], layer.attn_res_query[step], layer.attn_res_norm, [*keys, *summed],
-                        layer.attn_res_value_query[step],
+                        [*sources, *partial], layer.attn_loop_key[step], layer.attn_content_norm, [*keys, *summed],
+                        layer.attn_content_key[step],
                     )
                     update = layer.self_attn(hidden_states=layer.input_layernorm(attn), **attention)[0]
                     partial = update if not partial else partial[0] + update
                     hidden = combine(
-                        [*sources, partial], layer.mlp_res_query[step], layer.mlp_res_norm, [*keys, total],
-                        layer.mlp_res_value_query[step],
+                        [*sources, partial], layer.mlp_loop_key[step], layer.mlp_content_norm, [*keys, total],
+                        layer.mlp_content_key[step],
                     )
                     return partial + layer.mlp(layer.post_attention_layernorm(hidden))
 
@@ -112,8 +117,8 @@ class LoopResModelTest(unittest.TestCase):
                     history.append([first, second])
                 # The readout, once, over the last step's sources; then the coda and the final norm.
                 state = combine(
-                    [*inputs, first, second], base.attn_res_output_query, base.attn_res_output_norm,
-                    [*keys, *own], base.attn_res_output_value_query,
+                    [*inputs, first, second], base.output_loop_key, base.output_content_norm,
+                    [*keys, *own], base.output_content_key,
                 )
                 torch.testing.assert_close(output, base.norm(stock(base.layers[5], state)))
 
@@ -154,12 +159,12 @@ class PretrainedInitTest(unittest.TestCase):
             config = tiny_config("eager", layers=6, steps=3, loop_layers=[1, 5], attn_res_blocks=2, previous_step=1)
             model = LoopResForCausalLM.from_pretrained(directory, config=config)
         base = model.model
-        queries = [base.attn_res_output_query, base.attn_res_output_value_query]
-        queries += [query for layer in base.layers[1:5] for name in
-                    ("attn_res_query", "mlp_res_query", "attn_res_value_query", "mlp_res_value_query")
-                    for query in getattr(layer, name)]
-        for query in queries:
-            self.assertTrue((query == 0).all())
+        read_keys = [base.output_loop_key, base.output_content_key]
+        read_keys += [key for layer in base.layers[1:5] for name in
+                      ("attn_loop_key", "mlp_loop_key", "attn_content_key", "mlp_content_key")
+                      for key in getattr(layer, name)]
+        for key in read_keys:
+            self.assertTrue((key == 0).all())
         keys = torch.stack([base.prelude_key, *(key for step in base.block_keys for key in step),
                             *(key for step in base.update_keys for key in step)])
         self.assertTrue(keys.isfinite().all())
@@ -174,7 +179,7 @@ class CheckpointTest(unittest.TestCase):
         model = loopres_model().to(torch.bfloat16)
         with tempfile.TemporaryDirectory() as directory:
             model.save_pretrained(directory)
-            loaded = AutoModelForCausalLM.from_pretrained(directory, torch_dtype="auto", attn_implementation="eager").eval()
+            loaded = AutoModelForCausalLM.from_pretrained(directory, dtype="auto", attn_implementation="eager").eval()
         self.assertIsInstance(loaded, LoopResForCausalLM)
         self.assertIs(loaded.dtype, torch.bfloat16)
         for name, tensor in model.state_dict().items():

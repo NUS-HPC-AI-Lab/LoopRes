@@ -18,7 +18,8 @@ training:
   seed: 42
   epochs: 1
   max_steps: 12000
-  # A training step is gradient_accumulation_steps micro-batches of per_device_train_batch_size packed samples per rank.
+  # A training step is gradient_accumulation_steps micro-batches of per_device_train_batch_size packed samples per
+  # rank; tuned for 4 GPUs (a global batch of 16 packed samples). Scale it inversely with the GPU count.
   per_device_train_batch_size: 1
   gradient_accumulation_steps: 4
   learning_rate: 3.0e-5

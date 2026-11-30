@@ -29,7 +29,7 @@ def main() -> None:
 
     # load the tokenizer and the model
     tokenizer = load_tokenizer(str(args.checkpoint))
-    model = AutoModelForCausalLM.from_pretrained(args.checkpoint, torch_dtype="auto").to(args.device).eval()
+    model = AutoModelForCausalLM.from_pretrained(args.checkpoint, dtype="auto").to(args.device).eval()
 
     # prepare the model input
     text = chat_prompt(tokenizer, [{"role": "user", "content": args.prompt}])

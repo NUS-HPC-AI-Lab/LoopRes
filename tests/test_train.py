@@ -35,8 +35,8 @@ class TrainModelTest(unittest.TestCase):
         ce = train_model(self.batch())
         self.assertEqual(ce.shape, (3,))
         ce.sum().backward()
-        query = train_model.model.model.attn_res_output_query
-        self.assertIsNotNone(query.grad)
+        key = train_model.model.model.output_loop_key
+        self.assertIsNotNone(key.grad)
 
 
 class ParameterGroupTest(unittest.TestCase):
@@ -49,7 +49,7 @@ class ParameterGroupTest(unittest.TestCase):
         self.assertEqual({named[id(p)] for p in matrices["params"]}, {"0.weight"})
         self.assertEqual({named[id(p)] for p in vectors["params"]}, {"0.bias", "1.weight", "1.bias"})
 
-    def test_loopres_queries_keys_and_norms_do_not_decay(self) -> None:
+    def test_loopres_keys_and_norms_do_not_decay(self) -> None:
         model = tiny_loopres(layers=4, steps=2, loop_layers=[1, 3])
         train_model = TrainModel(model)
         matrices, vectors = parameter_groups(train_model, weight_decay=1.0e-2)
@@ -58,8 +58,8 @@ class ParameterGroupTest(unittest.TestCase):
         self.assertTrue(any("prelude_key" in name for name in undecayed))
         self.assertTrue(any("block_keys" in name for name in undecayed))
         self.assertTrue(any("update_keys" in name for name in undecayed))
-        self.assertTrue(any("attn_res_query" in name for name in undecayed))
-        self.assertFalse(any("res_" in named[id(p)] for p in matrices["params"]))
+        self.assertTrue(any("attn_loop_key" in name for name in undecayed))
+        self.assertFalse(any("key" in named[id(p)] or "content_norm" in named[id(p)] for p in matrices["params"]))
 
 
 class CheckpointStateTest(unittest.TestCase):

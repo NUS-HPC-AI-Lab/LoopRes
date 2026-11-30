@@ -1,8 +1,8 @@
 """Check a `minisgl` model against its loopres checkpoint, in two steps on one GPU each.
 
-    # the training environment: the first prompts' greedy replies, and every reply position's logits
+    # the first prompts' greedy replies, and every reply position's logits; PYTHONPATH reaches `minisgl/`
     PYTHONPATH=. python tests/gpu/test_minisgl_parity.py reference --checkpoint <checkpoint> --output <reference.pt>
-    # minisgl's environment, on the same checkpoint directory; PYTHONPATH reaches `minisgl/`, which the venv does not install
+    # on the same checkpoint directory
     PYTHONPATH=. python tests/gpu/test_minisgl_parity.py compare --model <checkpoint> --reference <reference.pt>
 
 `compare` prints, over the reply positions, how often minisgl's prefill logits share the reference's top token, the
@@ -29,7 +29,7 @@ def reference(args: argparse.Namespace) -> None:
 
     from loopres.data import chat_prompt, load_tokenizer
 
-    model = AutoModelForCausalLM.from_pretrained(args.checkpoint, torch_dtype="auto").cuda().eval()
+    model = AutoModelForCausalLM.from_pretrained(args.checkpoint, dtype="auto").cuda().eval()
     tokenizer = load_tokenizer(str(args.checkpoint))
     rows = [json.loads(line) for line in open(args.prompts)][:PROMPTS]
     texts = [chat_prompt(tokenizer, [{"role": "user", "content": row["problem"]}]) for row in rows]
