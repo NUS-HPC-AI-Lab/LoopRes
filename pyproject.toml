@@ -5,20 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "loopres"
 version = "0.1.0"
-description = "LoopRes: looped-transformer training, serving and evaluation on Qwen3"
+description = "Unlocking the Power of Loops in Pretrained LLMs with Loop Residuals"
 requires-python = ">=3.10"
-# Every package `loopres/`, `scripts/` and `minisgl/` import directly, one environment for training and serving.
-# flash-attn is built for the host. Three minisgl imports bring their own package where they are used and are left
-# out: `prompt_toolkit`, `sgl-kernel` and `modelscope`.
 dependencies = [
-  # `apache-tvm-ffi` compiles minisgl's native kernels, with `ninja` as the build driver.
   "apache-tvm-ffi>=0.1.9,<0.2",
   "datasets>=4,<5",
   "fastapi>=0.162",
-  # 0.6.18 compiles with an nvcc option CUDA 12.4 does not take.
   "flashinfer-python>=0.6.4,<0.6.18",
   "huggingface_hub>=1,<2",
   "latex2sympy2_extended>=1.10",
+  # The benchmark tasks under scripts/tasks/ are written against this release.
   "lm_eval==0.4.13",
   "math-verify>=0.9",
   "msgpack>=1.2,<2",
@@ -30,13 +26,11 @@ dependencies = [
   "pyzmq>=27,<28",
   "safetensors>=0.7",
   "starlette>=1,<2",
-  # 2.11's default wheels need CUDA 13; minisgl needs 2.9.
   "torch>=2.9,<2.11",
   "tqdm>=4.67",
-  # The model and minisgl target v5's interfaces: the masking API, the config's `dtype` and `rope_parameters`, and
-  # the loading contract that re-runs `_init_weights` over parameters marked `_is_hf_initialized`.
+  # The model is written against v5's interfaces: the masking API, the config's `dtype` and `rope_parameters`,
+  # and the loading contract around `_is_hf_initialized`.
   "transformers>=5.2,<5.3",
-  # `loopres/kernels.py`'s read kernel; it arrives with torch on Linux.
   "triton>=3.5,<4",
   "uvicorn>=0.54",
   "wandb",
@@ -47,5 +41,4 @@ where = ["."]
 include = ["loopres*", "scripts*"]
 
 [tool.setuptools.package-data]
-# The benchmark task YAMLs `scripts.eval` hands to lm-evaluation-harness.
 scripts = ["tasks/*"]
