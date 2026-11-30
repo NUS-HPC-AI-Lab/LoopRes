@@ -71,7 +71,6 @@ each.
 Download the jsonl splits; Qwen3-8B is the other subset:
 
 ```bash
-conda activate loopres
 python -m scripts.download_data --subsets Qwen3-235B-A22B --output data/LoopRes-Qwen3-SFT
 ```
 
@@ -79,7 +78,6 @@ Render the subset through the chat template into the tokenised dataset the
 configs read:
 
 ```bash
-conda activate loopres
 python -m scripts.prepare_data --source data/LoopRes-Qwen3-SFT/Qwen3-235B-A22B \
   --output data/Qwen3-235B-A22B-16k --max-length 16384
 ```
@@ -88,19 +86,18 @@ python -m scripts.prepare_data --source data/LoopRes-Qwen3-SFT/Qwen3-235B-A22B \
 
 ## 🏋️ Training
 
-Train LoopRes in the `loopres` environment:
+Train LoopRes:
 
 ```bash
-conda activate loopres
 torchrun --nproc_per_node 4 -m scripts.train --config configs/loopres.yaml
 ```
 
 `configs/loopres.yaml` trains LoopRes on the `data/Qwen3-235B-A22B-16k` dataset
 built above; `configs/sft.yaml` is the baseline, the pretrained model at one
-step. Both configs assume 4 GPUs, a global batch of 16 packed samples per step;
-on another GPU count, scale `gradient_accumulation_steps` inversely to keep it.
-To train on the Qwen3-8B replies, download and prepare that subset the same way
-and point the config's `data:` paths at its dataset. `--resume` continues from
+step. To match the paper, keep the global batch at 16 packed samples per step,
+as the configs set for 4 GPUs. To train on the Qwen3-8B replies, download and
+prepare that subset the same way and point the config's `data:` paths at its
+dataset. `--resume` continues from
 the latest complete checkpoint. A checkpoint directory is a transformers
 checkpoint: config.json, bfloat16 weights and the tokenizer; the run config is
 copied to the output directory as `config.yaml`.
@@ -112,7 +109,6 @@ copied to the output directory as `config.yaml`.
 Download the model:
 
 ```bash
-conda activate loopres
 huggingface-cli download oahzxl/LoopRes-Qwen3-1.7B --local-dir checkpoints/LoopRes-Qwen3-1.7B
 ```
 
@@ -131,7 +127,6 @@ tokenizer = AutoTokenizer.from_pretrained(checkpoint)
 sampling as `configs/eval.yaml`'s `sampling`:
 
 ```bash
-conda activate loopres
 python -m scripts.infer --checkpoint checkpoints/LoopRes-Qwen3-1.7B \
   --prompt "Give me a short introduction to large language model." \
   --max-new-tokens 32768 --device cuda
@@ -146,31 +141,26 @@ EvalPlus runs in an
 Apptainer is not on PyPI; install it with Conda:
 
 ```bash
-conda activate loopres
 conda install -c conda-forge apptainer=1.5.4 -y
 ```
 
 Prepare the benchmark files, EvalPlus's problems and its image (an Apptainer
-sandbox), kept once set up; math500 and olympiadbench come from the hub. This
-runs in the `loopres` environment:
+sandbox), kept once set up; math500 and olympiadbench come from the hub:
 
 ```bash
-conda activate loopres
 python -m scripts.prepare_benchmarks --output data/benchmarks
 ```
 
 Serve a checkpoint, one server per GPU:
 
 ```bash
-conda activate loopres
 python -m scripts.serve --checkpoint checkpoints/LoopRes-Qwen3-1.7B --gpus 0 1 2 3
 ```
 
-Request and score in the `loopres` environment. Replies are saved as they finish
-and a rerun on the same `--output` and `--seed` reuses them:
+Request and score. Replies are saved as they finish and a rerun on the same
+`--output` and `--seed` reuses them:
 
 ```bash
-conda activate loopres
 python -m scripts.eval --servers http://127.0.0.1:30080 http://127.0.0.1:30082 \
   http://127.0.0.1:30084 http://127.0.0.1:30086 \
   --output outputs/loopres/eval32k-12000 [--benchmarks aime25 amc23 ...] [--samples <count>]
