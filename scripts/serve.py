@@ -3,8 +3,8 @@
     python -m scripts.serve --checkpoint outputs/<run_name>/checkpoint-<step> --gpus 0 1 2 3 [--port 30080]
 
 starts one minisgl server per GPU, on every other port from `--port` (each also takes the next), and prints their
-URLs once all answer; they stop with this process. When minisgl runs in its own venv, `--python` names that venv's
-Python. A request samples as the evaluation config's `sampling` and `max_new_tokens`, each flag given replacing one
+URLs once all answer; they stop with this process. `--python` names another environment's Python to serve with.
+A request samples as the evaluation config's `sampling` and `max_new_tokens`, each flag given replacing one
 of them; `scripts.eval` seeds each request. `--repeat-check` has the servers stop a reply that ends in a repeat.
 Each server logs to `<checkpoint>/server<gpu>.log`.
 """

@@ -8,10 +8,10 @@ The core is cut into `attn_res_blocks` blocks of consecutive layers. Inside the 
 plain residual stream. It reads a learned softmax average over a set of sources: the prelude output, the block
 outputs of the last `previous_step` loop steps, the block outputs finished so far in the current step, and the
 update sum -- the attention and MLP updates accumulated inside the current block. Every source carries a trained
-static key vector; the key's dot with the sub-layer's query, plus a second query's dot with the source's RMS norm,
-is the source's softmax logit (`loopres.kernels.static_read`). Queries start at zero, so an untrained read weighs
-every source alike. After the last step's last block, a readout read of the same sources gives the loop's output,
-which the coda takes.
+static key vector; the static key's dot with the sub-layer's loop key, plus the sub-layer's content key's dot with
+the source's RMS norm, is the source's softmax logit (`loopres.kernels.loopres_read`). Loop and content keys start
+at zero, so an untrained read weighs every source alike. After the last step's last block, a readout read of the
+same sources gives the loop's output, which the coda takes.
 
 `LoopResForCausalLM` is `Qwen3ForCausalLM` over this stack, registered with `AutoModelForCausalLM`, so a checkpoint
 loads, generates and saves as any transformers model; decoding caches each (layer, loop step) pass's keys and
@@ -28,6 +28,7 @@ from typing import Any
 import torch
 from torch import nn
 from transformers import AutoConfig, AutoModelForCausalLM, DynamicCache
+from transformers.masking_utils import create_causal_mask
 from transformers.modeling_outputs import BaseModelOutputWithPast
 from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 from transformers.models.qwen3.modeling_qwen3 import (
@@ -38,7 +39,7 @@ from transformers.models.qwen3.modeling_qwen3 import (
     Qwen3RMSNorm,
 )
 
-from loopres.kernels import static_read
+from loopres.kernels import loopres_read
 
 
 class LoopResConfig(Qwen3Config):
@@ -72,7 +73,7 @@ class LoopLayer(Qwen3DecoderLayer):
 
     Under LoopRes, `sources` is the list of (tensor, static key) pairs this layer may read, `hidden_states` is the
     current block's update sum (`None` when the block has not produced an update yet), and `update_key` is the sum's
-    own static key. Each sub-layer replaces its input with `static_read` over the sources and the sum, and adds its
+    own static key. Each sub-layer replaces its input with `loopres_read` over the sources and the sum, and adds its
     output to the sum."""
 
     def forward(self, hidden_states, sources=None, step: int = 0, update_key=None, **attention):
@@ -84,7 +85,7 @@ class LoopLayer(Qwen3DecoderLayer):
         if sources is not None:
             # At the block's start there is no update sum to read yet.
             pairs = [*sources] if hidden_states is None else [*sources, (hidden_states, update_key)]
-            read = static_read(pairs, self.attn_res_query[step], self.attn_res_value_query[step], self.attn_res_norm)
+            read = loopres_read(pairs, self.attn_loop_key[step], self.attn_content_key[step], self.attn_content_norm)
         update = self.self_attn(hidden_states=self.input_layernorm(read), **attention)[0]
         hidden_states = update if hidden_states is None else hidden_states + update
 
@@ -94,8 +95,8 @@ class LoopLayer(Qwen3DecoderLayer):
         read = hidden_states
         if sources is not None:
             pairs = [*sources, (hidden_states, update_key)]
-            read = static_read(pairs, self.mlp_res_query[step], self.mlp_res_value_query[step], self.mlp_res_norm)
-        return (hidden_states + self.mlp(self.post_attention_layernorm(read)),)
+            read = loopres_read(pairs, self.mlp_loop_key[step], self.mlp_content_key[step], self.mlp_content_norm)
+        return hidden_states + self.mlp(self.post_attention_layernorm(read))
 
 
 class LoopResModel(Qwen3Model):
@@ -111,29 +112,29 @@ class LoopResModel(Qwen3Model):
         hidden, eps = config.hidden_size, config.rms_norm_eps
 
         # -----------------------------------------------------------------------
-        # 1. Core layers: per loop step, each sub-layer's query, value query and read norm. A coda layer's KV-cache
-        #    layer comes after every (core layer, step) pass's.
+        # 1. Core layers: per loop step, each sub-layer's loop key, content key and content norm. A coda layer's
+        #    KV-cache layer comes after every (core layer, step) pass's.
         # -----------------------------------------------------------------------
         for index, layer in enumerate(self.layers):
             layer.__class__ = LoopLayer
             if first <= index < last:
-                for name in ("attn_res_query", "mlp_res_query", "attn_res_value_query", "mlp_res_value_query"):
-                    # Zero queries weigh every source alike at the start; kept as 1-D vectors, which the optimizer
+                for name in ("attn_loop_key", "mlp_loop_key", "attn_content_key", "mlp_content_key"):
+                    # Zero keys weigh every source alike at the start; kept as 1-D vectors, which the optimizer
                     # exempts from weight decay.
                     setattr(
                         layer, name, nn.ParameterList(nn.Parameter(torch.zeros(hidden)) for _ in range(config.steps))
                     )
-                layer.attn_res_norm = Qwen3RMSNorm(hidden, eps=eps)
-                layer.mlp_res_norm = Qwen3RMSNorm(hidden, eps=eps)
+                layer.attn_content_norm = Qwen3RMSNorm(hidden, eps=eps)
+                layer.mlp_content_norm = Qwen3RMSNorm(hidden, eps=eps)
             elif index >= last:
                 layer.self_attn.layer_idx = index + (config.steps - 1) * (last - first)
 
         # -----------------------------------------------------------------------
-        # 2. The readout: its query, value query and norm.
+        # 2. The readout: its loop key, content key and content norm.
         # -----------------------------------------------------------------------
-        self.attn_res_output_query = nn.Parameter(torch.zeros(hidden))
-        self.attn_res_output_value_query = nn.Parameter(torch.zeros(hidden))
-        self.attn_res_output_norm = Qwen3RMSNorm(hidden, eps=eps)
+        self.output_loop_key = nn.Parameter(torch.zeros(hidden))
+        self.output_content_key = nn.Parameter(torch.zeros(hidden))
+        self.output_content_norm = Qwen3RMSNorm(hidden, eps=eps)
 
         # -----------------------------------------------------------------------
         # 3. The static keys, one per source, drawn from N(0, 1).
@@ -150,20 +151,30 @@ class LoopResModel(Qwen3Model):
 
     def _init_weights(self, module: nn.Module) -> None:
         """`from_pretrained` materialises the parameters the base checkpoint lacks through this, not the
-        constructor: queries zero, static keys N(0, 1)."""
+        constructor: loop and content keys zero, static keys N(0, 1). It runs over every module after loading, so a
+        parameter the checkpoint provided, marked `_is_hf_initialized`, keeps its loaded value."""
         super()._init_weights(module)
+
+        def fill(parameter: nn.Parameter, random: bool = False) -> None:
+            if getattr(parameter, "_is_hf_initialized", False):
+                return
+            if random:
+                parameter.data.normal_()
+            else:
+                parameter.data.zero_()
+
         # `Qwen3Model.__init__`'s own `post_init` lands here before the loop parameters exist.
-        if module is self and hasattr(module, "attn_res_output_query"):
-            module.attn_res_output_query.data.zero_()
-            module.attn_res_output_value_query.data.zero_()
-            module.prelude_key.data.normal_()
+        if module is self and hasattr(module, "output_loop_key"):
+            fill(module.output_loop_key)
+            fill(module.output_content_key)
+            fill(module.prelude_key, random=True)
             for keys in (*module.block_keys, *module.update_keys):
                 for key in keys:
-                    key.data.normal_()
-        elif isinstance(module, LoopLayer) and hasattr(module, "attn_res_query"):
-            for name in ("attn_res_query", "mlp_res_query", "attn_res_value_query", "mlp_res_value_query"):
-                for query in getattr(module, name):
-                    query.data.zero_()
+                    fill(key, random=True)
+        elif isinstance(module, LoopLayer) and hasattr(module, "attn_loop_key"):
+            for name in ("attn_loop_key", "mlp_loop_key", "attn_content_key", "mlp_content_key"):
+                for key in getattr(module, name):
+                    fill(key)
 
     def forward(
         self,
@@ -193,8 +204,11 @@ class LoopResModel(Qwen3Model):
         attention = {
             "position_ids": position_ids,
             "position_embeddings": self.rotary_emb(prelude, position_ids),
-            "attention_mask": self._update_causal_mask(attention_mask, prelude, cache_position, past_key_values, False),
-            "past_key_value": past_key_values,
+            "attention_mask": create_causal_mask(
+                config=self.config, input_embeds=prelude, attention_mask=attention_mask,
+                cache_position=cache_position, past_key_values=past_key_values, position_ids=position_ids,
+            ),
+            "past_key_values": past_key_values,
             "cache_position": cache_position,
         }
 
@@ -203,7 +217,7 @@ class LoopResModel(Qwen3Model):
         # -----------------------------------------------------------------------
         first, last = self.config.loop_layers
         for layer in self.layers[:first]:
-            prelude = layer(prelude, **attention)[0]
+            prelude = layer(prelude, **attention)
 
         # -----------------------------------------------------------------------
         # 3. The window: the (tensor, static key) sources every read sees, starting from the prelude output.
@@ -226,7 +240,7 @@ class LoopResModel(Qwen3Model):
                 hidden = self.layers[index](
                     hidden, step=step, sources=(*window, *blocks),
                     update_key=self.update_keys[step][len(blocks)], **attention,
-                )[0]
+                )
                 if not (index + 1 - first) % size:
                     # A finished block becomes a source, paired with its key.
                     blocks.append((hidden, self.block_keys[step][len(blocks)]))
@@ -243,12 +257,12 @@ class LoopResModel(Qwen3Model):
         # -----------------------------------------------------------------------
         # 6. The readout, once, over the last step's sources; the coda and the final norm follow.
         # -----------------------------------------------------------------------
-        hidden = static_read(
-            [*window, *blocks], self.attn_res_output_query,
-            self.attn_res_output_value_query, self.attn_res_output_norm,
+        hidden = loopres_read(
+            [*window, *blocks], self.output_loop_key,
+            self.output_content_key, self.output_content_norm,
         )
         for layer in self.layers[last:]:
-            hidden = layer(hidden, **attention)[0]
+            hidden = layer(hidden, **attention)
         return BaseModelOutputWithPast(last_hidden_state=self.norm(hidden), past_key_values=past_key_values)
 
 
@@ -265,6 +279,13 @@ class LoopResForCausalLM(Qwen3ForCausalLM):
         self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.post_init()
 
+    def _prepare_cache_for_generation(self, generation_config, *args, **kwargs) -> bool:
+        """`generate` sizes a config-built cache by `num_hidden_layers`, but each (core layer, loop step) pass
+        caches as its own layer, so default to the lazily growing full-layer cache."""
+        if generation_config.cache_implementation is None:
+            generation_config.cache_implementation = "dynamic_full"
+        return super()._prepare_cache_for_generation(generation_config, *args, **kwargs)
+
 
 AutoConfig.register("loopres", LoopResConfig)
 AutoModelForCausalLM.register(LoopResConfig, LoopResForCausalLM)
@@ -276,6 +297,6 @@ def build(config: Mapping[str, Any], dtype: torch.dtype = torch.bfloat16) -> Qwe
     options = dict(config)
     name, attention = options.pop("name"), options.pop("attn_implementation")
     if not options:
-        return AutoModelForCausalLM.from_pretrained(name, torch_dtype=dtype, attn_implementation=attention)
+        return AutoModelForCausalLM.from_pretrained(name, dtype=dtype, attn_implementation=attention)
     loop = LoopResConfig.from_pretrained(name, **options)
-    return LoopResForCausalLM.from_pretrained(name, config=loop, torch_dtype=dtype, attn_implementation=attention)
+    return LoopResForCausalLM.from_pretrained(name, config=loop, dtype=dtype, attn_implementation=attention)

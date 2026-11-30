@@ -38,6 +38,7 @@ class ModelConfig:
         head_dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
         tie_word_embeddings = getattr(config, "tie_word_embeddings", False)
         architectures = getattr(config, "architectures", ["Qwen3ForCausalLM"])
+        rope = dict(getattr(config, "rope_parameters", None) or {})
 
         num_layers, loop = config.num_hidden_layers, None
         if getattr(config, "loop_layers", None):
@@ -66,8 +67,11 @@ class ModelConfig:
                 head_dim=head_dim,
                 rotary_dim=head_dim,
                 max_position=config.max_position_embeddings,
-                base=config.rope_theta,
-                scaling=getattr(config, "rope_scaling", None),
+                # transformers v5 folds `rope_theta` and the scaling keys into one `rope_parameters` dict, whose
+                # `rope_type` "default" means unscaled; earlier configs carry `rope_theta` and `rope_scaling`.
+                base=rope.pop("rope_theta", getattr(config, "rope_theta", 10000.0)),
+                scaling=(rope if rope.get("rope_type", "default") != "default"
+                         else getattr(config, "rope_scaling", None)),
             ),
             architectures=architectures,
             loop=loop,

@@ -33,13 +33,9 @@ Against mini-sglang:
 
 ## Environment
 
-A venv apart from the training environment, from the repository's
-`requirements_minisgl.txt`. Native kernels compile on first use with `nvcc`.
-
-```bash
-python -m venv <venv>
-<venv>/bin/pip install -r requirements_minisgl.txt
-```
+The repository's one environment (`pip install -e .` at the root) covers
+minisgl; its packages are part of `pyproject.toml`'s dependencies. Native
+kernels compile on first use with `nvcc`.
 
 ## Use
 
@@ -48,9 +44,8 @@ python -m venv <venv>
 per step:
 
 ```bash
-# the training environment, from the repository root
+# from the repository root; PYTHONPATH reaches minisgl/, which pip does not install
 PYTHONPATH=. python tests/gpu/test_minisgl_parity.py reference --checkpoint outputs/<run_name>/checkpoint-<step> --output <reference.pt>
-# the venv, from the repository root; PYTHONPATH reaches minisgl/, which the venv does not install
 PYTHONPATH=. python tests/gpu/test_minisgl_parity.py compare --model outputs/<run_name>/checkpoint-<step> --reference <reference.pt>
 ```
 

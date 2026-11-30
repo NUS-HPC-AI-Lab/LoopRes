@@ -1,9 +1,9 @@
 """The LoopRes read: a learned softmax average over a list of sources.
 
-A source is a hidden-state tensor paired with its trained static key. Its weight comes from one logit: the key's dot
-with the read's query, plus a second (value) query's dot with the source's RMS norm. `static_read` computes the
-average in float32; on CUDA a Triton kernel reads each source once forward and twice backward and never materialises
-the sources stacked, on CPU plain torch does the same math.
+A source is a hidden-state tensor paired with its trained static key. Its weight comes from one logit: the static
+key's dot with the read's loop key, plus the read's content key's dot with the source's RMS norm. `loopres_read`
+computes the average in float32; on CUDA a Triton kernel reads each source once forward and twice backward and never
+materialises the sources stacked, on CPU plain torch does the same math.
 """
 
 from __future__ import annotations
@@ -146,15 +146,15 @@ class _Mix(torch.autograd.Function):
         return key_grads.sum(0), bias_grads.sum(0)[: len(sources)], None, *source_grads
 
 
-def static_read(
-    sources: list[tuple[torch.Tensor, torch.Tensor]], query: torch.Tensor, value_query: torch.Tensor, norm: nn.Module
+def loopres_read(
+    sources: list[tuple[torch.Tensor, torch.Tensor]], loop_key: torch.Tensor, content_key: torch.Tensor, norm: nn.Module
 ) -> torch.Tensor:
     """The weighted average of `sources`, each a `[..., hidden]` tensor paired with its `[hidden]` static key; a
-    source's softmax logit is `key . query + value_query . norm(tensor)`, in float32."""
+    source's softmax logit is `static_key . loop_key + content_key . norm(tensor)`, in float32."""
     tensors = [tensor for tensor, _ in sources]
-    bias = torch.stack([static_key for _, static_key in sources]).float() @ query.float()
-    # The norm's weight folds into the query: norm(s) @ q = (s @ (weight * q)) * rsqrt(mean(s^2) + eps).
-    key = norm.weight.float() * value_query.float()
+    bias = torch.stack([static_key for _, static_key in sources]).float() @ loop_key.float()
+    # The norm's weight folds into the content key: norm(s) @ c = (s @ (weight * c)) * rsqrt(mean(s^2) + eps).
+    key = norm.weight.float() * content_key.float()
     eps = norm.variance_epsilon
     if tensors[0].is_cuda:
         # The kernel reads every source as the first's dtype; without FSDP's uniform bfloat16 the prelude arrives

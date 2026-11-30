@@ -30,16 +30,17 @@ compute than SFT.
 
 LoopRes applies a block of decoder layers several loop steps per token: a
 prelude runs once, the core layers loop under block attention residuals whose
-sources carry trained static keys and value queries, and a coda reads the last
-step out. Models train on SFT data and score on math and code benchmarks;
-`loopres/model.py`'s docstring gives the method and every config key.
+sources carry trained static keys, read through learned loop and content keys,
+and a coda reads the last step out. Models train on SFT data and score on math
+and code benchmarks; `loopres/model.py`'s docstring gives the method and every
+config key.
 
 ## 🗂 Layout
 
 ```text
 configs/    example run configs; eval.yaml, the benchmarks protocol
 loopres/    the model, its Triton read kernel and the data pipeline
-minisgl/    mini-sglang serving checkpoints, in its own venv
+minisgl/    mini-sglang serving checkpoints
 scripts/    data download and preparation, training, inference, serving and evaluation
 tests/      CPU suite; tests/gpu/ runs by path on a GPU
 data/       datasets; outputs/ run outputs (both gitignored)
@@ -49,21 +50,14 @@ data/       datasets; outputs/ run outputs (both gitignored)
 
 ## 🛠 Dependencies and Installation
 
-Create the LoopRes environment and install its dependencies:
+One environment covers training, inference, serving and evaluation
+(transformers 5.2, torch 2.10):
 
 ```bash
 conda create -n loopres python=3.11 -y
 conda activate loopres
 pip install -e .
 pip install flash-attn  # add --no-build-isolation if the build cannot import torch
-```
-
-Create the `minisgl` environment for serving and install its dependencies:
-
-```bash
-conda create -n minisgl python=3.11 -y
-conda activate minisgl
-pip install -r requirements_minisgl.txt
 ```
 
 ## 📦 Data
@@ -98,16 +92,18 @@ Train LoopRes in the `loopres` environment:
 
 ```bash
 conda activate loopres
-torchrun --nproc_per_node <gpus> -m scripts.train --config configs/loopres.yaml
+torchrun --nproc_per_node 4 -m scripts.train --config configs/loopres.yaml
 ```
 
 `configs/loopres.yaml` trains LoopRes on the `data/Qwen3-235B-A22B-16k` dataset
 built above; `configs/sft.yaml` is the baseline, the pretrained model at one
-step. To train on the Qwen3-8B replies, download and prepare that subset the
-same way and point the config's `data:` paths at its dataset. `--resume`
-continues from the latest complete checkpoint. A checkpoint directory is a
-transformers checkpoint: config.json, bfloat16 weights and the tokenizer; the
-run config is copied to the output directory as `config.yaml`.
+step. Both configs assume 4 GPUs, a global batch of 16 packed samples per step;
+on another GPU count, scale `gradient_accumulation_steps` inversely to keep it.
+To train on the Qwen3-8B replies, download and prepare that subset the same way
+and point the config's `data:` paths at its dataset. `--resume` continues from
+the latest complete checkpoint. A checkpoint directory is a transformers
+checkpoint: config.json, bfloat16 weights and the tokenizer; the run config is
+copied to the output directory as `config.yaml`.
 
 <a id="inference"></a>
 
@@ -127,7 +123,7 @@ import loopres  # required to load a LoopRes checkpoint
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 checkpoint = "checkpoints/LoopRes-Qwen3-1.7B"
-model = AutoModelForCausalLM.from_pretrained(checkpoint, torch_dtype="auto").cuda().eval()
+model = AutoModelForCausalLM.from_pretrained(checkpoint, dtype="auto").cuda().eval()
 tokenizer = AutoTokenizer.from_pretrained(checkpoint)
 ```
 
@@ -163,10 +159,10 @@ conda activate loopres
 python -m scripts.prepare_benchmarks --output data/benchmarks
 ```
 
-Serve a checkpoint in the `minisgl` environment, one server per GPU:
+Serve a checkpoint, one server per GPU:
 
 ```bash
-conda activate minisgl
+conda activate loopres
 python -m scripts.serve --checkpoint checkpoints/LoopRes-Qwen3-1.7B --gpus 0 1 2 3
 ```
 

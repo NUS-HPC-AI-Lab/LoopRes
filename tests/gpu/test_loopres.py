@@ -5,7 +5,7 @@ import unittest
 import torch
 from transformers.models.qwen3.modeling_qwen3 import Qwen3RMSNorm
 
-from loopres.kernels import static_read
+from loopres.kernels import loopres_read
 from loopres.model import LoopResForCausalLM
 from tests.fakes import tiny_loopres
 from tests.test_kernels import reference
@@ -18,7 +18,7 @@ def loopres_model(**variant) -> LoopResForCausalLM:
     model = tiny_loopres("flash_attention_2", **variant)
     with torch.no_grad():
         for name, parameter in model.named_parameters():
-            if "res_" in name:
+            if "loop_key" in name or "content_" in name:
                 parameter.add_(torch.randn_like(parameter) * 0.5)
     return model.to("cuda", torch.bfloat16)
 
@@ -34,18 +34,18 @@ class KernelTest(unittest.TestCase):
                     with torch.no_grad():
                         norm.weight.add_(torch.randn_like(norm.weight) * 0.1)
                     sources = [torch.randn(3, 67, hidden, device="cuda", dtype=dtype, requires_grad=True) for _ in range(count)]
-                    query = torch.randn(hidden, device="cuda", dtype=dtype, requires_grad=True)
+                    loop_key = torch.randn(hidden, device="cuda", dtype=dtype, requires_grad=True)
                     keys = torch.randn(count, hidden, device="cuda", dtype=dtype, requires_grad=True)
-                    value_query = torch.randn(hidden, device="cuda", dtype=dtype, requires_grad=True)
-                    leaves = [query, keys, value_query, norm.weight, *sources]
+                    content_key = torch.randn(hidden, device="cuda", dtype=dtype, requires_grad=True)
+                    leaves = [loop_key, keys, content_key, norm.weight, *sources]
 
-                    out = static_read(list(zip(sources, keys)), query, value_query, norm)
+                    out = loopres_read(list(zip(sources, keys)), loop_key, content_key, norm)
                     grad = torch.randn_like(out)
                     out.backward(grad)
 
                     doubles = [leaf.detach().double().requires_grad_() for leaf in leaves]
-                    d_query, d_keys, d_value_query, d_weight, *d_sources = doubles
-                    expected = reference(d_sources, d_query, d_keys, d_value_query, d_weight, 1.0e-6)
+                    d_loop_key, d_keys, d_content_key, d_weight, *d_sources = doubles
+                    expected = reference(d_sources, d_loop_key, d_keys, d_content_key, d_weight, 1.0e-6)
                     expected.backward(grad.double())
 
                     torch.testing.assert_close(out.double(), expected, rtol=close, atol=close)
