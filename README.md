@@ -9,7 +9,7 @@
 [![Model](https://img.shields.io/badge/Model-LoopRes--Qwen3--1.7B-ffd21e?logo=huggingface)](https://huggingface.co/oahzxl/LoopRes-Qwen3-1.7B)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-[Method](#method) · [Installation](#quick-start) · [Training](#training) · [Inference](#inference) · [Evaluation](#evaluation) · [Citation](#citation) · [Acknowledgement](#acknowledgement)
+[Method](#method) · [Installation](#quick-start) · [Training](#training) · [Inference](#inference) · [Evaluation](#evaluation) · [Citation](#citation)
 
 </div>
 
@@ -165,6 +165,28 @@ python -m scripts.eval --servers http://127.0.0.1:30080 http://127.0.0.1:30082 \
   --output outputs/loopres/eval32k-12000 [--benchmarks aime25 amc23 ...] [--samples <count>]
 ```
 
+## 🤝 Community
+
+- [hommy98/loop-transformer-qwen3-0.6B-repro](https://huggingface.co/hommy98/loop-transformer-qwen3-0.6B-repro) —
+  a LoopRes reproduction at Qwen3-0.6B-Base, an SFT baseline, and
+  [per-sample eval records](https://huggingface.co/datasets/hommy98/loop-transformer-qwen3-0.6B-audit).
+
+## 🙏 Acknowledgement
+
+We thank the following projects for their open-source code:
+
+- [TaH](https://github.com/thu-nics/TaH)
+- [mini-sglang](https://github.com/sgl-project/mini-sglang)
+
+## 📄 License
+
+This project is released under the [MIT License](LICENSE).
+
+The `minisgl/` directory is vendored from
+[sgl-project/mini-sglang](https://github.com/sgl-project/mini-sglang)
+(commit `9a91cfa`), also under the MIT License; see
+[`minisgl/README.md`](minisgl/README.md) for the modifications.
+
 <a id="citation"></a>
 
 ## 📝 Citation
@@ -182,21 +204,3 @@ If you find LoopRes useful, please cite:
       url={https://arxiv.org/abs/2611.31094},
 }
 ```
-
-<a id="acknowledgement"></a>
-
-## 🙏 Acknowledgement
-
-We thank the following projects for their open-source code:
-
-- [TaH](https://github.com/thu-nics/TaH)
-- [mini-sglang](https://github.com/sgl-project/mini-sglang)
-
-## 📄 License
-
-This project is released under the [MIT License](LICENSE).
-
-The `minisgl/` directory is vendored from
-[sgl-project/mini-sglang](https://github.com/sgl-project/mini-sglang)
-(commit `9a91cfa`), also under the MIT License; see
-[`minisgl/README.md`](minisgl/README.md) for the modifications.
