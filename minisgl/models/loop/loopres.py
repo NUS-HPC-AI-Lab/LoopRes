@@ -3,8 +3,8 @@ last step's readout.
 
 Each core sub-layer reads the mixture of the prelude output, the core blocks of `previous_step` earlier steps, the
 step's completed blocks and the current block's update sum; the last step's readout reads the same sources and
-feeds the coda. A source's logit is its trained static key against the read's loop key — a constant computed once
-loaded — plus its RMS-normed content against the read's content key.
+feeds the coda. A source's logit is its trained static key against the read's loop query — a constant computed once
+loaded — plus its RMS-normed content against the read's content query.
 """
 
 from __future__ import annotations
@@ -42,32 +42,32 @@ class Model(LoopModel):
         stack = layers(config, self._first, self._last, self._steps)
         hidden = config.hidden_size
         for layer in stack[self._first : self._last]:
-            # Each core sub-layer's per-step AttnRes loop keys, content keys and content norms.
+            # Each core sub-layer's per-step AttnRes loop queries, content queries and content norms.
             for sub in ("attn", "mlp"):
-                setattr(layer, f"{sub}_loop_key", Vectors(self._steps, hidden))
-                setattr(layer, f"{sub}_content_key", Vectors(self._steps, hidden))
+                setattr(layer, f"{sub}_loop_query", Vectors(self._steps, hidden))
+                setattr(layer, f"{sub}_content_query", Vectors(self._steps, hidden))
                 setattr(layer, f"{sub}_content_norm", RMSNormFused(hidden, config.rms_norm_eps))
         super().__init__(config, stack)
-        self.model.output_loop_key = torch.empty(hidden)
+        self.model.output_loop_query = torch.empty(hidden)
         self.model.output_content_norm = RMSNormFused(hidden, config.rms_norm_eps)
-        self.model.output_content_key = torch.empty(hidden)
+        self.model.output_content_query = torch.empty(hidden)
         # One static key per source, under the training-side names.
         self.model.prelude_key = torch.empty(hidden)
         self.model.block_keys = StepVectors(self._steps, self._blocks, hidden)
         self.model.update_keys = StepVectors(self._steps, self._blocks, hidden)
 
     def _read(
-        self, loop_key: torch.Tensor, content_key: torch.Tensor, norm: RMSNormFused, keys: List[torch.Tensor]
+        self, loop_query: torch.Tensor, content_query: torch.Tensor, norm: RMSNormFused, keys: List[torch.Tensor]
     ) -> tuple:
-        """`mix`'s bias, key and key epsilon for a read of the sources with static keys `keys` under `loop_key`: the
-        bias from the static keys' logits, the key from the content key under the read's norm."""
-        bias = (torch.stack(keys).float() @ loop_key.float()).tolist()
-        return bias, norm.weight.float() * content_key.float(), norm.eps
+        """`mix`'s bias, query and query epsilon for a read of the sources with static keys `keys` under `loop_query`:
+        the bias from the static keys' logits, the query from the content query under the read's norm."""
+        bias = (torch.stack(keys).float() @ loop_query.float()).tolist()
+        return bias, norm.weight.float() * content_query.float(), norm.eps
 
     def _layer_read(self, layer: BaseOP, sub: str, step: int, keys: List[torch.Tensor]) -> tuple:
         return self._read(
-            getattr(layer, f"{sub}_loop_key")[step],
-            getattr(layer, f"{sub}_content_key")[step],
+            getattr(layer, f"{sub}_loop_query")[step],
+            getattr(layer, f"{sub}_content_query")[step],
             getattr(layer, f"{sub}_content_norm"),
             keys,
         )
@@ -95,7 +95,7 @@ class Model(LoopModel):
             self._reads.append(reads)
         # The readout, once, on the last step's window and blocks.
         self._readout = self._read(
-            self.model.output_loop_key, self.model.output_content_key, self.model.output_content_norm,
+            self.model.output_loop_query, self.model.output_content_query, self.model.output_content_norm,
             [*window, *(self.model.block_keys[self._steps - 1][block] for block in range(self._blocks))],
         )
 

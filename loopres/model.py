@@ -8,8 +8,8 @@ The core is cut into `attn_res_blocks` blocks of consecutive layers. Inside the 
 plain residual stream. It reads a learned softmax average over a set of sources: the prelude output, the block
 outputs of the last `previous_step` loop steps, the block outputs finished so far in the current step, and the
 update sum -- the attention and MLP updates accumulated inside the current block. Every source carries a trained
-static key vector; the static key's dot with the sub-layer's loop key, plus the sub-layer's content key's dot with
-the source's RMS norm, is the source's softmax logit (`loopres.kernels.loopres_read`). Loop and content keys start
+static key vector; the static key's dot with the sub-layer's loop query, plus the sub-layer's content query's dot with
+the source's RMS norm, is the source's softmax logit (`loopres.kernels.loopres_read`). Loop and content queries start
 at zero, so an untrained read weighs every source alike. After the last step's last block, a readout read of the
 same sources gives the loop's output, which the coda takes.
 
@@ -85,7 +85,9 @@ class LoopLayer(Qwen3DecoderLayer):
         if sources is not None:
             # At the block's start there is no update sum to read yet.
             pairs = [*sources] if hidden_states is None else [*sources, (hidden_states, update_key)]
-            read = loopres_read(pairs, self.attn_loop_key[step], self.attn_content_key[step], self.attn_content_norm)
+            read = loopres_read(
+                pairs, self.attn_loop_query[step], self.attn_content_query[step], self.attn_content_norm
+            )
         update = self.self_attn(hidden_states=self.input_layernorm(read), **attention)[0]
         hidden_states = update if hidden_states is None else hidden_states + update
 
@@ -95,7 +97,7 @@ class LoopLayer(Qwen3DecoderLayer):
         read = hidden_states
         if sources is not None:
             pairs = [*sources, (hidden_states, update_key)]
-            read = loopres_read(pairs, self.mlp_loop_key[step], self.mlp_content_key[step], self.mlp_content_norm)
+            read = loopres_read(pairs, self.mlp_loop_query[step], self.mlp_content_query[step], self.mlp_content_norm)
         return hidden_states + self.mlp(self.post_attention_layernorm(read))
 
 
@@ -112,14 +114,14 @@ class LoopResModel(Qwen3Model):
         hidden, eps = config.hidden_size, config.rms_norm_eps
 
         # -----------------------------------------------------------------------
-        # 1. Core layers: per loop step, each sub-layer's loop key, content key and content norm. A coda layer's
+        # 1. Core layers: per loop step, each sub-layer's loop query, content query and content norm. A coda layer's
         #    KV-cache layer comes after every (core layer, step) pass's.
         # -----------------------------------------------------------------------
         for index, layer in enumerate(self.layers):
             layer.__class__ = LoopLayer
             if first <= index < last:
-                for name in ("attn_loop_key", "mlp_loop_key", "attn_content_key", "mlp_content_key"):
-                    # Zero keys weigh every source alike at the start; kept as 1-D vectors, which the optimizer
+                for name in ("attn_loop_query", "mlp_loop_query", "attn_content_query", "mlp_content_query"):
+                    # Zero queries weigh every source alike at the start; kept as 1-D vectors, which the optimizer
                     # exempts from weight decay.
                     setattr(
                         layer, name, nn.ParameterList(nn.Parameter(torch.zeros(hidden)) for _ in range(config.steps))
@@ -130,10 +132,10 @@ class LoopResModel(Qwen3Model):
                 layer.self_attn.layer_idx = index + (config.steps - 1) * (last - first)
 
         # -----------------------------------------------------------------------
-        # 2. The readout: its loop key, content key and content norm.
+        # 2. The readout: its loop query, content query and content norm.
         # -----------------------------------------------------------------------
-        self.output_loop_key = nn.Parameter(torch.zeros(hidden))
-        self.output_content_key = nn.Parameter(torch.zeros(hidden))
+        self.output_loop_query = nn.Parameter(torch.zeros(hidden))
+        self.output_content_query = nn.Parameter(torch.zeros(hidden))
         self.output_content_norm = Qwen3RMSNorm(hidden, eps=eps)
 
         # -----------------------------------------------------------------------
@@ -151,7 +153,7 @@ class LoopResModel(Qwen3Model):
 
     def _init_weights(self, module: nn.Module) -> None:
         """`from_pretrained` materialises the parameters the base checkpoint lacks through this, not the
-        constructor: loop and content keys zero, static keys N(0, 1). It runs over every module after loading, so a
+        constructor: loop and content queries zero, static keys N(0, 1). It runs over every module after loading, so a
         parameter the checkpoint provided, marked `_is_hf_initialized`, keeps its loaded value."""
         super()._init_weights(module)
 
@@ -164,17 +166,17 @@ class LoopResModel(Qwen3Model):
                 parameter.data.zero_()
 
         # `Qwen3Model.__init__`'s own `post_init` lands here before the loop parameters exist.
-        if module is self and hasattr(module, "output_loop_key"):
-            fill(module.output_loop_key)
-            fill(module.output_content_key)
+        if module is self and hasattr(module, "output_loop_query"):
+            fill(module.output_loop_query)
+            fill(module.output_content_query)
             fill(module.prelude_key, random=True)
             for keys in (*module.block_keys, *module.update_keys):
                 for key in keys:
                     fill(key, random=True)
-        elif isinstance(module, LoopLayer) and hasattr(module, "attn_loop_key"):
-            for name in ("attn_loop_key", "mlp_loop_key", "attn_content_key", "mlp_content_key"):
-                for key in getattr(module, name):
-                    fill(key)
+        elif isinstance(module, LoopLayer) and hasattr(module, "attn_loop_query"):
+            for name in ("attn_loop_query", "mlp_loop_query", "attn_content_query", "mlp_content_query"):
+                for query in getattr(module, name):
+                    fill(query)
 
     def forward(
         self,
@@ -258,8 +260,8 @@ class LoopResModel(Qwen3Model):
         # 6. The readout, once, over the last step's sources; the coda and the final norm follow.
         # -----------------------------------------------------------------------
         hidden = loopres_read(
-            [*window, *blocks], self.output_loop_key,
-            self.output_content_key, self.output_content_norm,
+            [*window, *blocks], self.output_loop_query,
+            self.output_content_query, self.output_content_norm,
         )
         for layer in self.layers[last:]:
             hidden = layer(hidden, **attention)

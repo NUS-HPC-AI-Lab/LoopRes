@@ -131,7 +131,7 @@ def stack_ids(layers: int, first: int, last: int, steps: int) -> List[List[int]]
 
 @triton.jit
 def _mix_kernel(
-    out_ptr, sources, biases, key_ptr, norm_ptr, key_eps, norm_eps,
+    out_ptr, sources, biases, query_ptr, norm_ptr, query_eps, norm_eps,
     HIDDEN: tl.constexpr, BLOCK: tl.constexpr, SOURCES: tl.constexpr, NORM: tl.constexpr,
 ):
     col = tl.arange(0, BLOCK)
@@ -139,7 +139,7 @@ def _mix_kernel(
     row = tl.program_id(0).to(tl.int64)
     offsets = row * HIDDEN + col
     dtype = out_ptr.dtype.element_ty
-    key = tl.load(key_ptr + col, mask=mask, other=0.0)
+    query = tl.load(query_ptr + col, mask=mask, other=0.0)
     peak = float("-inf")
     total = 0.0
     acc = tl.zeros([BLOCK], tl.float32)
@@ -147,7 +147,7 @@ def _mix_kernel(
     for index in tl.static_range(SOURCES):
         source = tl.load(sources[index] + offsets, mask=mask, other=0.0).to(tl.float32)
         logit = biases[index]
-        logit += tl.sum(source * key, 0) * tl.rsqrt(tl.sum(source * source, 0) / HIDDEN + key_eps)
+        logit += tl.sum(source * query, 0) * tl.rsqrt(tl.sum(source * source, 0) / HIDDEN + query_eps)
         new_peak = tl.maximum(peak, logit)
         scale = tl.exp(peak - new_peak)
         weight = tl.exp(logit - new_peak)
@@ -164,15 +164,19 @@ def _mix_kernel(
 
 
 def mix(
-    sources: List[torch.Tensor], bias: List[float], key: torch.Tensor, key_eps: float, norm: RMSNormFused | None = None
+    sources: List[torch.Tensor],
+    bias: List[float],
+    query: torch.Tensor,
+    query_eps: float,
+    norm: RMSNormFused | None = None,
 ) -> torch.Tensor:
     """loopres's AttnRes mixture of `sources`: their average under the softmax of `bias` plus each source's dot
-    product with `key` over its root mean square; then under `norm` that RMS norm. One kernel, one program per
+    product with `query` over its root mean square; then under `norm` that RMS norm. One kernel, one program per
     row."""
     rows, hidden = sources[0].shape
     out = torch.empty_like(sources[0])
     _mix_kernel[(rows,)](
-        out, tuple(sources), tuple(bias), key, sources[0] if norm is None else norm.weight, key_eps,
+        out, tuple(sources), tuple(bias), query, sources[0] if norm is None else norm.weight, query_eps,
         0.0 if norm is None else norm.eps,
         HIDDEN=hidden, BLOCK=triton.next_power_of_2(hidden), SOURCES=len(sources), NORM=norm is not None,
     )

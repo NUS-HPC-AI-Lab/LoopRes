@@ -18,7 +18,7 @@ def loopres_model(**variant) -> LoopResForCausalLM:
     model = tiny_loopres(**variant)
     with torch.no_grad():
         for name, parameter in model.named_parameters():
-            if "loop_key" in name or "content_" in name:
+            if "loop_query" in name or "content_" in name:
                 parameter.add_(torch.randn_like(parameter) * 0.5)
     return model
 
@@ -72,12 +72,12 @@ class LoopResModelTest(unittest.TestCase):
                     hidden = hidden + layer.self_attn(hidden_states=layer.input_layernorm(hidden), **attention)[0]
                     return hidden + layer.mlp(layer.post_attention_layernorm(hidden))
 
-                def combine(sources, loop_key, norm, keys, content_key):
-                    """Each source weighed by `loop_key` against its static key plus `content_key` against its RMS
+                def combine(sources, loop_query, norm, keys, content_query):
+                    """Each source weighed by `loop_query` against its static key plus `content_query` against its RMS
                     norm."""
                     logits = []
                     for source, key in zip(sources, keys, strict=True):
-                        logit = key @ loop_key + norm(source) @ content_key
+                        logit = key @ loop_query + norm(source) @ content_query
                         logits.append(logit.expand(source.shape[:-1]))
                     weights = torch.stack(logits).softmax(0).unsqueeze(-1)
                     return sum(weight * source for weight, source in zip(weights, sources))
@@ -86,14 +86,14 @@ class LoopResModelTest(unittest.TestCase):
                     """One core sub-layer pair: `partial` is the block's update sum so far, `total` its static key."""
                     summed = [total] if partial else []
                     attn = combine(
-                        [*sources, *partial], layer.attn_loop_key[step], layer.attn_content_norm, [*keys, *summed],
-                        layer.attn_content_key[step],
+                        [*sources, *partial], layer.attn_loop_query[step], layer.attn_content_norm, [*keys, *summed],
+                        layer.attn_content_query[step],
                     )
                     update = layer.self_attn(hidden_states=layer.input_layernorm(attn), **attention)[0]
                     partial = update if not partial else partial[0] + update
                     hidden = combine(
-                        [*sources, partial], layer.mlp_loop_key[step], layer.mlp_content_norm, [*keys, total],
-                        layer.mlp_content_key[step],
+                        [*sources, partial], layer.mlp_loop_query[step], layer.mlp_content_norm, [*keys, total],
+                        layer.mlp_content_query[step],
                     )
                     return partial + layer.mlp(layer.post_attention_layernorm(hidden))
 
@@ -117,8 +117,8 @@ class LoopResModelTest(unittest.TestCase):
                     history.append([first, second])
                 # The readout, once, over the last step's sources; then the coda and the final norm.
                 state = combine(
-                    [*inputs, first, second], base.output_loop_key, base.output_content_norm,
-                    [*keys, *own], base.output_content_key,
+                    [*inputs, first, second], base.output_loop_query, base.output_content_norm,
+                    [*keys, *own], base.output_content_query,
                 )
                 torch.testing.assert_close(output, base.norm(stock(base.layers[5], state)))
 
@@ -159,12 +159,12 @@ class PretrainedInitTest(unittest.TestCase):
             config = tiny_config("eager", layers=6, steps=3, loop_layers=[1, 5], attn_res_blocks=2, previous_step=1)
             model = LoopResForCausalLM.from_pretrained(directory, config=config)
         base = model.model
-        read_keys = [base.output_loop_key, base.output_content_key]
-        read_keys += [key for layer in base.layers[1:5] for name in
-                      ("attn_loop_key", "mlp_loop_key", "attn_content_key", "mlp_content_key")
-                      for key in getattr(layer, name)]
-        for key in read_keys:
-            self.assertTrue((key == 0).all())
+        queries = [base.output_loop_query, base.output_content_query]
+        queries += [query for layer in base.layers[1:5] for name in
+                    ("attn_loop_query", "mlp_loop_query", "attn_content_query", "mlp_content_query")
+                    for query in getattr(layer, name)]
+        for query in queries:
+            self.assertTrue((query == 0).all())
         keys = torch.stack([base.prelude_key, *(key for step in base.block_keys for key in step),
                             *(key for step in base.update_keys for key in step)])
         self.assertTrue(keys.isfinite().all())

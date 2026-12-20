@@ -30,7 +30,7 @@ compute than SFT.
 
 LoopRes applies a block of decoder layers several loop steps per token: a
 prelude runs once, the core layers loop under block attention residuals whose
-sources carry trained static keys, read through learned loop and content keys,
+sources carry trained static keys, read through learned loop and content queries,
 and a coda reads the last step out. Models train on SFT data and score on math
 and code benchmarks; `loopres/model.py`'s docstring gives the method and every
 config key.
@@ -167,9 +167,19 @@ python -m scripts.eval --servers http://127.0.0.1:30080 http://127.0.0.1:30082 \
 
 ## 🤝 Community
 
-- [hommy98/loop-transformer-qwen3-0.6B-repro](https://huggingface.co/hommy98/loop-transformer-qwen3-0.6B-repro) —
-  a LoopRes reproduction at Qwen3-0.6B-Base, an SFT baseline, and
-  [per-sample eval records](https://huggingface.co/datasets/hommy98/loop-transformer-qwen3-0.6B-audit).
+- [sabicap/sabi-noema-1.5](https://huggingface.co/sabicap/sabi-noema-1.5) —
+  an open-weight 27B agentic and coding model built on Qwen3.8-27B with LoopRes
+  (`R=2`), with vLLM, SGLang, and
+  [GGUF / llama.cpp](https://huggingface.co/sabicap/sabi-noema-1.5-GGUF)
+  support ([blog](https://www.sabi.com/blog/sabi-noema-1-5)).
+- Community reproductions by `hommy98` ([#4](https://github.com/NUS-HPC-AI-Lab/LoopRes/issues/4)):
+  [Qwen3-0.6B](https://huggingface.co/hommy98/loop-transformer-qwen3-0.6B-repro)
+  (with SFT baseline and
+  [per-sample eval records](https://huggingface.co/datasets/hommy98/loop-transformer-qwen3-0.6B-audit)),
+  [Qwen3-1.7B](https://huggingface.co/hommy98/loop-transformer-qwen3-1.7B-repro)
+  (with SFT baseline), and
+  [Qwen3.5-2B](https://huggingface.co/hommy98/loop-transformer-qwen3.5-2B-repro)
+  (with Qwen3.5 patches and eval records).
 
 ## 🙏 Acknowledgement
 
